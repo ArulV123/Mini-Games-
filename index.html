@@ -193,8 +193,16 @@ body{background:radial-gradient(ellipse at 12% 6%,#263d69 0,transparent 34%),rad
 const $=q=>document.querySelector(q),rnd=n=>Math.floor(Math.random()*n),app=$('#app');
 const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const shuf=a=>{for(let i=a.length-1;i>0;i--){const j=rnd(i+1);[a[i],a[j]]=[a[j],a[i]]}return a};
-const SS=sessionStorage;let tok=SS.tok||(SS.tok=Math.random().toString(36).slice(2)+Date.now().toString(36));
-let name=SS.nm||'',code='',peer,hc,isHost=false,R=null,HS=null,me=0,lastMsg=0,lostT=0,C={},outSeq=0;
+const SS=sessionStorage;
+/* Persistent storage: identity and the last room are kept in localStorage so that
+   closing the tab / reloading / rejoining reclaims the SAME seat and game state.
+   Falls back to sessionStorage in private-mode browsers that block localStorage. */
+const LS=(()=>{try{const t='__ps';localStorage.setItem(t,'1');localStorage.removeItem(t);return localStorage}catch(e){return sessionStorage}})();
+let tok=LS.psTok||(LS.psTok=Math.random().toString(36).slice(2)+Date.now().toString(36));
+function saveRoom(role){try{LS.psRoom=code;LS.psRole=role;LS.psAt=String(Date.now())}catch(e){}}
+function clearRoom(){try{LS.removeItem('psRoom');LS.removeItem('psRole');LS.removeItem('psAt')}catch(e){}}
+function savedRoom(){try{const age=Date.now()-Number(LS.psAt||0);return(LS.psRoom&&LS.psRole==='client'&&age<6*3600e3)?LS.psRoom:''}catch(e){return''}}
+let name=LS.psNm||SS.nm||'',code='',peer,hc,isHost=false,R=null,HS=null,me=0,lastMsg=0,lostT=0,C={},outSeq=0;
 let peerRun=0,joinAttempts=0,joinRetryTimer=0;
 const seenChat=new Set();
 
@@ -208,11 +216,27 @@ const ICE={
   iceServers:[
     {urls:'stun:stun.l.google.com:19302'},
     {urls:'stun:stun1.l.google.com:19302'},
-    {urls:'stun:openrelay.metered.ca:80'}
+    {urls:'stun:stun2.l.google.com:19302'},
+    {urls:'stun:stun3.l.google.com:19302'},
+    {urls:'stun:stun4.l.google.com:19302'},
+    {urls:'stun:stun.cloudflare.com:3478'}
   ],
   iceCandidatePoolSize:10,
   sdpSemantics:'unified-plan'
 };
+/*
+  Long-term static TURN credentials for OpenRelay. These are free, public and do
+  NOT need a sign-up or API key, so they work "forever" out of the box. They are
+  used ALONGSIDE the static-auth (HMAC) credentials below, so a relay path is
+  available whichever authentication method the server accepts.
+*/
+const OPENRELAY_STATIC_TURN=[
+  {urls:'turn:openrelay.metered.ca:80',username:'openrelayproject',credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:80?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'},
+  {urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
+  {urls:'turns:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'}
+];
 async function openRelayStaticIceServers(){
   if(!globalThis.crypto?.subtle)throw new Error('Web Crypto is unavailable; use HTTPS to enable TURN authentication.');
   // OpenRelay publishes this shared static-auth secret in its documentation.
@@ -244,16 +268,14 @@ async function makePeerOptions(){
     }catch(e){console.warn('Could not load Metered TURN credentials; trying OpenRelay static auth.',e)}
   }
   if(!turnReady){
+    // Try the time-limited static-auth (HMAC) credentials; harmless if they are
+    // not honoured, because the long-term credentials below are always added too.
     try{iceServers.push(...await openRelayStaticIceServers())}
-    catch(e){
-      console.warn('OpenRelay static TURN credentials unavailable; using legacy relay fallback.',e);
-      iceServers.push(
-        {urls:'turn:openrelay.metered.ca:80',username:'openrelayproject',credential:'openrelayproject'},
-        {urls:'turn:openrelay.metered.ca:80?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
-        {urls:'turn:openrelay.metered.ca:443?transport=tcp',username:'openrelayproject',credential:'openrelayproject'},
-        {urls:'turns:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'}
-      );
-    }
+    catch(e){console.warn('OpenRelay static-auth TURN unavailable; relying on long-term relay credentials.',e)}
+    // Always include the long-term static relay as a parallel fallback. WebRTC
+    // tries every ICE server, so whichever one the relay accepts gets the player
+    // connected even when a direct/STUN path is impossible across networks.
+    iceServers.push(...OPENRELAY_STATIC_TURN);
   }
   return {config:{iceServers,iceCandidatePoolSize:ICE.iceCandidatePoolSize,sdpSemantics:ICE.sdpSemantics},debug:1};
 }
@@ -278,7 +300,7 @@ function home(msg){app.k='';R=null;document.body.classList.remove('inroom');chat
 <section class="home-arcade"><div class="home-arcade-heading"><div><small>INSIDE THE ARCADE</small><h2>Pick your kind of fun</h2></div><span>5 GAMES <b>·</b> 2–3 PLAYERS</span></div><div class="home-game-grid">
  <div class="home-game-card"><span>🎲</span><b>Ludo</b><small>Race your pieces home</small></div><div class="home-game-card"><span>♟️</span><b>Chess</b><small>Think a few moves ahead</small></div><div class="home-game-card"><span>🃏</span><b>UNO</b><small>Match, play and reverse</small></div><div class="home-game-card"><span>🎯</span><b>Carrom</b><small>Line up the perfect shot</small></div><div class="home-game-card"><span>⭕</span><b>Tic Tac Toe</b><small>A quick classic rematch</small></div>
 </div></section><footer class="home-footer">MADE FOR FRIENDS <span>✦</span> PLAY TOGETHER</footer></main>`}
-function getName(){name=($('#nm').value.replace(/[<>"&']/g,'').trim()||'Player'+rnd(100));SS.nm=name}
+function getName(){name=($('#nm').value.replace(/[<>"&']/g,'').trim()||'Player'+rnd(100));SS.nm=name;try{LS.psNm=name}catch(e){}}
 function create(){
   getName();
   const run=++peerRun;
